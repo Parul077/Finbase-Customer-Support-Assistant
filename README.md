@@ -75,7 +75,9 @@ Chunk breakdown: **600 FAQ chunks** · **350 section chunks** · **84 row-aligne
 
 ## 4. System Architecture
 
-See [`architecture.md`](architecture.md) for the full Mermaid diagram covering both the offline/cold-start ingestion pipeline and the online query pipeline.
+![FinBase AI Customer Support Assistant — RAG System Architecture](architecture.png)
+
+See [`architecture.md`](architecture.md) for the editable Mermaid source diagram and the 5-layer hallucination mitigation breakdown.
 
 ```
 PDFs → PyMuPDF Loader (+ Table Extraction) → Preprocessing (₹ fix, MD/TOC cleanup)
