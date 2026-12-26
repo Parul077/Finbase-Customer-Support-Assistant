@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
+backend/.env
+
+# Vector store (auto-built from backend/data PDFs on startup if missing)
+backend/vector_store/
+
+# Node / React frontend
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+*.tsbuildinfo
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+
+# Evaluation temporary outputs (keep committed report JSON/MD in evaluation/results/)
+*.tmp
