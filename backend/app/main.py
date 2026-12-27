@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
@@ -30,8 +31,17 @@ def _configure_logging(level: str) -> None:
     )
 
 
-def initialize_app_state(app: FastAPI, settings: Settings | None = None) -> None:
-    """Initialize shared RAG components once per process lifecycle."""
+def initialize_app_state(
+    app: FastAPI,
+    settings: Settings | None = None,
+    background_ingest: bool = False,
+) -> None:
+    """Initialize shared RAG components once per process lifecycle.
+
+    When background_ingest=True (used during FastAPI ASGI startup on cloud hosts),
+    uvicorn binds its port immediately (<2s) while embedding/indexing finishes safely
+    on a background daemon thread so Render never hits a port-scan timeout.
+    """
     cfg = settings or get_settings()
     _configure_logging(cfg.log_level)
 
@@ -40,19 +50,6 @@ def initialize_app_state(app: FastAPI, settings: Settings | None = None) -> None
         persist_dir=cfg.vector_db_path,
         collection_name=cfg.collection_name,
     )
-
-    # Auto-index PDFs cleanly on cold start (critical for ephemeral cloud deployments)
-    try:
-        ingest_summary = run_ingestion(
-            settings=cfg,
-            force_reindex=False,
-            embedding_service=embedding_service,
-            vector_store=vector_store,
-        )
-        logger.info("Startup ingestion status: %s (chunks=%d)", ingest_summary["status"], ingest_summary["total_chunks"])
-    except Exception as exc:
-        logger.exception("Startup ingestion check failed: %s", exc)
-
     retriever = HybridRetriever(
         vector_store=vector_store,
         embedding_service=embedding_service,
@@ -61,8 +58,6 @@ def initialize_app_state(app: FastAPI, settings: Settings | None = None) -> None
         bm25_weight=cfg.hybrid_bm25_weight,
         min_relevance_score=cfg.min_relevance_score,
     )
-    if cfg.use_hybrid_search:
-        retriever.refresh_bm25_index()
 
     app.state.settings = cfg
     app.state.embedding_service = embedding_service
@@ -71,16 +66,50 @@ def initialize_app_state(app: FastAPI, settings: Settings | None = None) -> None
     app.state.llm_service = GroundedLLMService(settings=cfg)
     app.state.memory = ConversationMemory(max_turns=cfg.max_history_turns)
     app.state.cache = QueryCache(ttl_seconds=cfg.cache_ttl_seconds)
+    app.state.ingesting = False
     app.state.metrics = {
         "total_queries": 0,
         "abstention_count": 0,
         "total_latency_ms": 0.0,
     }
 
+    def _run_startup_ingest() -> None:
+        app.state.ingesting = True
+        try:
+            ingest_summary = run_ingestion(
+                settings=cfg,
+                force_reindex=False,
+                embedding_service=embedding_service,
+                vector_store=vector_store,
+            )
+            logger.info(
+                "Startup ingestion status: %s (chunks=%d, elapsed=%.2fs)",
+                ingest_summary["status"],
+                ingest_summary["total_chunks"],
+                ingest_summary.get("elapsed_seconds", 0.0),
+            )
+            if cfg.use_hybrid_search:
+                retriever.refresh_bm25_index()
+        except Exception as exc:
+            logger.exception("Startup ingestion check failed: %s", exc)
+        finally:
+            app.state.ingesting = False
+
+    # Fast check: if already indexed with the matching embedding model, finish synchronously in <1s
+    stored_emb = vector_store.get_collection_embedding_model()
+    needs_index = vector_store.count() == 0 or stored_emb != embedding_service.model_name
+
+    if background_ingest and needs_index:
+        logger.info("Starting knowledge-base indexing in background thread so port binds immediately...")
+        worker = threading.Thread(target=_run_startup_ingest, name="kb-ingest", daemon=True)
+        worker.start()
+    else:
+        _run_startup_ingest()
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    initialize_app_state(app)
+    initialize_app_state(app, background_ingest=True)
     yield
 
 

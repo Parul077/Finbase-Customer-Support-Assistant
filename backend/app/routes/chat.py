@@ -42,6 +42,13 @@ def chat_endpoint(payload: ChatRequest, request: Request) -> ChatResponse:
     memory = state.memory
     cache: QueryCache = state.cache
 
+    if getattr(state, "ingesting", False) or state.vector_store.count() == 0:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Knowledge base is still initializing. Please retry in a few seconds.",
+            headers={"Retry-After": "10"},
+        )
+
     conversation_id = (payload.conversation_id or "").strip() or f"session_{uuid.uuid4().hex[:10]}"
     top_k = payload.top_k or settings.top_k
 
