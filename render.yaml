@@ -10,11 +10,9 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.9
       - key: EMBEDDING_PROVIDER
-        value: gemini
-      - key: GEMINI_EMBEDDING_MODEL
-        value: models/gemini-embedding-001
-      - key: GEMINI_EMBEDDING_DIM
-        value: "768"
+        value: onnx
+      - key: EMBEDDING_MODEL
+        value: sentence-transformers/all-MiniLM-L6-v2
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL

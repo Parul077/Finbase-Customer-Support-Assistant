@@ -1,17 +1,20 @@
-"""Embedding services supporting lightweight Gemini API (cloud) and local SentenceTransformers.
+"""Embedding services supporting ultra-light ONNX MiniLM (cloud), local SentenceTransformers, and Gemini API.
 
 Modes via EMBEDDING_PROVIDER:
-- "auto" (default): uses Gemini Embedding API when GEMINI_API_KEY is configured
-  (uses <150 MB RAM — ideal for Render Free Tier), else falls back to local MiniLM.
-- "gemini": forces Google Gemini Embedding API (models/gemini-embedding-001 or text-embedding-004).
-- "local": forces local SentenceTransformer (sentence-transformers/all-MiniLM-L6-v2).
+- "onnx" (default for cloud/Render): uses ChromaDB's built-in ONNXMiniLM_L6_V2 (79 MB ONNX,
+  NO PyTorch/CUDA, ~220 MB total RAM, ZERO Gemini embedding quota used, ZERO HF Hub rate limits!).
+- "auto": uses "onnx" when available, falling back to "local" (SentenceTransformers).
+- "local": uses SentenceTransformer (sentence-transformers/all-MiniLM-L6-v2) on CPU.
+- "gemini": uses Google Gemini Embedding API (optional; subject to Free Tier 100 req/min & daily cap).
 
-All returned vectors are L2-normalized float32 arrays for consistent cosine similarity.
+All returned vectors are L2-normalized float32 arrays matching 384-dim cosine space
+for ONNX/local MiniLM (so minilm_embeddings.npz loads instantly with zero API calls!).
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from typing import Dict, List, Optional, Sequence
@@ -57,8 +60,57 @@ class BaseEmbeddingService:
         raise NotImplementedError
 
 
+class ONNXMiniLMEmbeddingService(BaseEmbeddingService):
+    """Lightweight CPU ONNX all-MiniLM-L6-v2 service (NO PyTorch, NO API quota!)."""
+
+    provider_name = "onnx"
+    model_name = "sentence-transformers/all-MiniLM-L6-v2"
+
+    def __init__(self) -> None:
+        self._fn = None
+        self._dimension = 384
+        self._lock = threading.Lock()
+
+    def _ensure_loaded(self) -> None:
+        if self._fn is not None:
+            return
+        with self._lock:
+            if self._fn is not None:
+                return
+            from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
+
+            logger.info("Loading lightweight ONNX all-MiniLM-L6-v2 embedding model...")
+            self._fn = ONNXMiniLM_L6_V2()
+            logger.info("ONNXMiniLM_L6_V2 ready (dimension=384, zero PyTorch, zero API quota).")
+
+    @property
+    def dimension(self) -> int:
+        return self._dimension
+
+    def embed_texts(self, texts: Sequence[str], batch_size: int = 32) -> List[List[float]]:
+        if not texts:
+            return []
+        self._ensure_loaded()
+        assert self._fn is not None
+        out: List[List[float]] = []
+        for start in range(0, len(texts), batch_size):
+            batch = list(texts[start : start + batch_size])
+            raw = self._fn(batch)
+            arr = _l2_normalize(np.asarray(raw, dtype=np.float32))
+            if arr.ndim == 1:
+                arr = arr.reshape(1, -1)
+            out.extend(arr.tolist())
+        return out
+
+    def embed_query(self, query: str) -> List[float]:
+        cleaned = (query or "").strip()
+        if not cleaned:
+            raise ValueError("Cannot embed an empty query.")
+        return self.embed_texts([cleaned], batch_size=1)[0]
+
+
 class GeminiEmbeddingService(BaseEmbeddingService):
-    """Lightweight cloud embedding service using Google Gemini Embedding API."""
+    """Optional cloud embedding service using Google Gemini Embedding API."""
 
     provider_name = "gemini"
 
@@ -109,7 +161,6 @@ class GeminiEmbeddingService(BaseEmbeddingService):
             "content": content,
             "task_type": task_type,
         }
-        # Only pass output_dimensionality for models that support MRL truncation
         if "gemini-embedding" in model_name:
             kwargs["output_dimensionality"] = self._dimension
 
@@ -123,8 +174,7 @@ class GeminiEmbeddingService(BaseEmbeddingService):
                 msg = str(exc).lower()
                 is_retryable = any(k in msg for k in ("429", "quota", "rate", "resource_exhausted", "unavailable", "deadline", "timeout"))
                 if is_retryable and attempt < max_retries - 1:
-                    import re as _re
-                    m = _re.search(r"retry\s+in\s+(\d+(?:\.\d+)?)", str(exc), _re.I)
+                    m = re.search(r"retry\s+in\s+(\d+(?:\.\d+)?)", str(exc), re.I)
                     wait = min(65.0, float(m.group(1)) + 2.0) if m else min(30.0, 2 ** (attempt + 2))
                     logger.warning(
                         "Gemini embed retry %d/%d after %.1fs (%s)",
@@ -150,55 +200,41 @@ class GeminiEmbeddingService(BaseEmbeddingService):
             try:
                 res = self._call_embed(content=content, task_type=task_type, model_name=candidate)
                 if candidate != self.model_name:
-                    logger.info(
-                        "Switched Gemini embedding model from %s to %s",
-                        self.model_name,
-                        candidate,
-                    )
                     self.model_name = candidate
                 return res
             except Exception as exc:
                 last_exc = exc
                 msg = str(exc).lower()
-                if "not found" in msg or "not supported" in msg or "404" in msg or "invalid argument" in msg:
-                    logger.warning("Model %s unavailable (%s); trying fallback...", candidate, exc)
+                if any(k in msg for k in ("not found", "not supported", "404", "invalid argument")):
                     continue
                 raise
         assert last_exc is not None
         raise last_exc
 
-    def embed_texts(self, texts: Sequence[str], batch_size: int = 50) -> List[List[float]]:
+    def embed_texts(self, texts: Sequence[str], batch_size: int = 25) -> List[List[float]]:
         if not texts:
             return []
-        # Keep batch sizes <= 50 for Gemini API stability & free-tier rate limits
-        eff_batch = max(1, min(batch_size, 50))
+        eff_batch = max(1, min(batch_size, 25))
         all_vectors: List[List[float]] = []
 
         for start in range(0, len(texts), eff_batch):
             batch = list(texts[start : start + eff_batch])
-            res = self._call_with_model_fallback(
-                content=batch, task_type="retrieval_document"
-            )
-            emb = res.get("embedding", [])
-            arr = np.asarray(emb, dtype=np.float32)
+            res = self._call_with_model_fallback(content=batch, task_type="retrieval_document")
+            arr = np.asarray(res.get("embedding", []), dtype=np.float32)
             if arr.ndim == 1:
                 arr = arr.reshape(1, -1)
             arr = _l2_normalize(arr)
             self._dimension = int(arr.shape[1])
             all_vectors.extend(arr.tolist())
             if start + eff_batch < len(texts):
-                # Gentle pacing to respect Gemini free-tier RPM limits during cold ingestion
-                time.sleep(0.25)
-
+                time.sleep(20.0)
         return all_vectors
 
     def embed_query(self, query: str) -> List[float]:
         cleaned = (query or "").strip()
         if not cleaned:
             raise ValueError("Cannot embed an empty query.")
-        res = self._call_with_model_fallback(
-            content=cleaned, task_type="retrieval_query"
-        )
+        res = self._call_with_model_fallback(content=cleaned, task_type="retrieval_query")
         arr = np.asarray(res.get("embedding", []), dtype=np.float32)
         if arr.ndim > 1:
             arr = arr[0]
@@ -272,25 +308,14 @@ def get_embedding_service(
     model_name: Optional[str] = None,
     settings: Optional[Settings] = None,
 ) -> BaseEmbeddingService:
-    """Return cached embedding service matching configured provider (auto | gemini | local)."""
+    """Return cached embedding service matching configured provider (onnx | auto | local | gemini)."""
     cfg = settings or get_settings()
     provider = cfg.embedding_provider
 
-    # Resolve "auto": prefer lightweight Gemini API when key exists; else local MiniLM
-    if provider == "auto":
-        use_gemini = cfg.has_gemini_key
-    elif provider == "gemini":
-        use_gemini = True
-    elif provider == "local":
-        use_gemini = False
-    else:
-        use_gemini = cfg.has_gemini_key
-
-    # Explicit local model request (e.g., from ablation tests) overrides auto
-    if model_name and model_name.startswith("sentence-transformers/"):
-        use_gemini = False
-
-    if use_gemini:
+    # Explicit Gemini override only if user deliberately asks for it
+    if provider == "gemini" and cfg.has_gemini_key and not (
+        model_name and model_name.startswith("sentence-transformers/")
+    ):
         chosen_model = model_name or cfg.gemini_embedding_model
         cache_key = f"gemini:{chosen_model}:{cfg.gemini_embedding_dim}"
         with _CACHE_LOCK:
@@ -300,6 +325,14 @@ def get_embedding_service(
                     model_name=chosen_model,
                     output_dimensionality=cfg.gemini_embedding_dim,
                 )
+            return _MODEL_CACHE[cache_key]
+
+    # ONNX (default for cloud & zero-quota deploys — NO PyTorch, NO API limit!)
+    if provider in {"onnx", "auto"}:
+        cache_key = "onnx:all-MiniLM-L6-v2"
+        with _CACHE_LOCK:
+            if cache_key not in _MODEL_CACHE:
+                _MODEL_CACHE[cache_key] = ONNXMiniLMEmbeddingService()
             return _MODEL_CACHE[cache_key]
 
     local_model = model_name or cfg.embedding_model

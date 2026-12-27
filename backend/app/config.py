@@ -98,11 +98,11 @@ class Settings(BaseModel):
     chunk_size: int = Field(default_factory=lambda: int(os.getenv("CHUNK_SIZE", "800")))
     chunk_overlap: int = Field(default_factory=lambda: int(os.getenv("CHUNK_OVERLAP", "120")))
 
-    # Embeddings (auto | gemini | local)
-    # "auto" uses lightweight Gemini Embedding API when GEMINI_API_KEY is configured
-    # (ideal for 512 MB RAM cloud hosts like Render), otherwise falls back to local SentenceTransformers.
+    # Embeddings (onnx | auto | local | gemini)
+    # "onnx" (default) uses ChromaDB's tiny built-in ONNXMiniLM_L6_V2 (79 MB, NO PyTorch,
+    # ZERO Gemini embedding quota, ~220 MB total RAM — safe on Render 512 MB Free Tier!).
     embedding_provider: str = Field(
-        default_factory=lambda: os.getenv("EMBEDDING_PROVIDER", "auto").strip().lower()
+        default_factory=lambda: os.getenv("EMBEDDING_PROVIDER", "onnx").strip().lower()
     )
     embedding_model: str = Field(
         default_factory=lambda: os.getenv(
