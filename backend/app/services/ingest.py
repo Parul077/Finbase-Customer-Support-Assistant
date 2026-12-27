@@ -30,7 +30,7 @@ def run_ingestion(
 ) -> Dict[str, Any]:
     """Run hash-aware idempotent ingestion over all PDFs in settings.data_dir."""
     cfg = settings or get_settings()
-    emb = embedding_service or get_embedding_service(cfg.embedding_model)
+    emb = embedding_service or get_embedding_service(settings=cfg)
     store = vector_store or VectorStore(
         persist_dir=cfg.vector_db_path, collection_name=cfg.collection_name
     )
@@ -40,8 +40,21 @@ def run_ingestion(
     if not pdf_files:
         raise FileNotFoundError(f"No PDF files found in {cfg.data_dir}")
 
-    if force_reindex:
-        logger.info("Force re-index requested; resetting vector store.")
+    # Auto-reset if stored collection was indexed with a different embedding model (avoids dim mismatch!)
+    stored_emb_model = store.get_collection_embedding_model()
+    model_changed = bool(
+        store.count() > 0
+        and stored_emb_model != emb.model_name
+    )
+    if force_reindex or model_changed:
+        if model_changed and not force_reindex:
+            logger.info(
+                "Embedding model changed (%s -> %s); resetting vector store to avoid dimension mismatch.",
+                stored_emb_model,
+                emb.model_name,
+            )
+        else:
+            logger.info("Force re-index requested; resetting vector store.")
         store.reset()
         existing_hashes: Dict[str, str] = {}
     else:
@@ -95,11 +108,14 @@ def run_ingestion(
         chunk_overlap=cfg.chunk_overlap,
         deduplicate_exact=True,
     )
+    # Stamp embedding model onto every chunk so dimension changes auto-trigger clean re-indexing
+    for chunk in chunks:
+        chunk["metadata"]["embedding_model"] = emb.model_name
     chunk_summary = summarize_chunks(chunks)
 
     texts = [c["text"] for c in chunks]
     logger.info("Generating embeddings for %d chunks using %s...", len(texts), emb.model_name)
-    embeddings = emb.embed_texts(texts, batch_size=64)
+    embeddings = emb.embed_texts(texts, batch_size=50)
 
     store.upsert_chunks(chunks, embeddings)
     elapsed = round(time.perf_counter() - t0, 2)

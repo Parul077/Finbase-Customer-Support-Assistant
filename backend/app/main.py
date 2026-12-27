@@ -35,7 +35,7 @@ def initialize_app_state(app: FastAPI, settings: Settings | None = None) -> None
     cfg = settings or get_settings()
     _configure_logging(cfg.log_level)
 
-    embedding_service = get_embedding_service(cfg.embedding_model)
+    embedding_service = get_embedding_service(settings=cfg)
     vector_store = VectorStore(
         persist_dir=cfg.vector_db_path,
         collection_name=cfg.collection_name,
@@ -122,6 +122,7 @@ def create_app() -> FastAPI:
     def health() -> HealthResponse:
         state = application.state
         store = getattr(state, "vector_store", None)
+        emb = getattr(state, "embedding_service", None)
         llm = getattr(state, "llm_service", None)
         counts = store.get_source_counts() if store else {}
         return HealthResponse(
@@ -130,7 +131,7 @@ def create_app() -> FastAPI:
             version=cfg.app_version,
             total_chunks=store.count() if store else 0,
             documents_indexed=len(counts),
-            embedding_model=cfg.embedding_model,
+            embedding_model=emb.model_name if emb else cfg.embedding_model,
             llm_provider_configured=llm.active_provider_name if llm else "uninitialized",
             retrieval_mode="hybrid" if cfg.use_hybrid_search else "vector",
         )

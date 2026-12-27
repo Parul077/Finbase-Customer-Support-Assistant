@@ -1,0 +1,12 @@
+# Ultra-lean cloud dependencies (uses Gemini Embedding API — NO PyTorch/CUDA!)
+# Keeps Docker image small (~450 MB) and runtime RAM under ~180 MB (ideal for Render Free Tier).
+fastapi
+uvicorn
+pymupdf
+langchain-text-splitters
+chromadb
+google-generativeai
+python-dotenv
+pydantic
+numpy
+httpx

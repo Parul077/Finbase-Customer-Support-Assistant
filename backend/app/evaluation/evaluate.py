@@ -304,7 +304,7 @@ def main() -> None:
     with open(QUESTIONS_PATH, "r", encoding="utf-8") as fh:
         questions = json.load(fh)
 
-    emb = get_embedding_service(cfg.embedding_model)
+    emb = get_embedding_service(settings=cfg)
     store = VectorStore(persist_dir=cfg.vector_db_path, collection_name=cfg.collection_name)
     if store.count() == 0:
         run_ingestion(settings=cfg, force_reindex=False, embedding_service=emb, vector_store=store)

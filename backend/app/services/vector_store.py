@@ -33,6 +33,17 @@ class VectorStore:
         """Return total number of stored chunks."""
         return int(self.collection.count())
 
+    def get_collection_embedding_model(self) -> Optional[str]:
+        """Return the embedding model name recorded on indexed chunks, if any."""
+        if self.count() == 0:
+            return None
+        sample = self.collection.get(limit=1, include=["metadatas"])
+        metas = sample.get("metadatas") or []
+        if metas and metas[0]:
+            val = metas[0].get("embedding_model")
+            return str(val) if val else None
+        return None
+
     def get_indexed_file_hashes(self) -> Dict[str, str]:
         """Return mapping of {source_filename: file_hash} currently stored."""
         total = self.count()

@@ -98,11 +98,24 @@ class Settings(BaseModel):
     chunk_size: int = Field(default_factory=lambda: int(os.getenv("CHUNK_SIZE", "800")))
     chunk_overlap: int = Field(default_factory=lambda: int(os.getenv("CHUNK_OVERLAP", "120")))
 
-    # Embeddings
+    # Embeddings (auto | gemini | local)
+    # "auto" uses lightweight Gemini Embedding API when GEMINI_API_KEY is configured
+    # (ideal for 512 MB RAM cloud hosts like Render), otherwise falls back to local SentenceTransformers.
+    embedding_provider: str = Field(
+        default_factory=lambda: os.getenv("EMBEDDING_PROVIDER", "auto").strip().lower()
+    )
     embedding_model: str = Field(
         default_factory=lambda: os.getenv(
             "EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
-        )
+        ).strip()
+    )
+    gemini_embedding_model: str = Field(
+        default_factory=lambda: os.getenv(
+            "GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001"
+        ).strip()
+    )
+    gemini_embedding_dim: int = Field(
+        default_factory=lambda: int(os.getenv("GEMINI_EMBEDDING_DIM", "768"))
     )
 
     # Retrieval & safeguards

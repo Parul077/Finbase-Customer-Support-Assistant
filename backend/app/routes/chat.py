@@ -197,7 +197,7 @@ def get_stats(request: Request) -> StatsResponse:
         total_chunks=state.vector_store.count(),
         documents_indexed=len(counts),
         source_counts=counts,
-        embedding_model=settings.embedding_model,
+        embedding_model=state.embedding_service.model_name,
         retrieval_mode="hybrid" if settings.use_hybrid_search else "vector",
         llm_provider_configured=state.llm_service.active_provider_name,
         total_queries=total_q,
