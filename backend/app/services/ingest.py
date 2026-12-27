@@ -141,9 +141,32 @@ def run_ingestion(
         chunk["metadata"]["embedding_model"] = emb.model_name
     chunk_summary = summarize_chunks(chunks)
 
+    import numpy as np
+
     texts = [c["text"] for c in chunks]
-    logger.info("Generating embeddings for %d chunks using %s...", len(texts), emb.model_name)
-    embeddings = emb.embed_texts(texts, batch_size=50)
+    emb_cache_path = cfg.data_dir / "gemini_embeddings.npz"
+    embeddings: List[List[float]] = []
+
+    # Ultra-fast 0.5s cloud startup: load precomputed Gemini vectors when present & matching
+    if used_cache_json and emb_cache_path.exists():
+        try:
+            npz = np.load(emb_cache_path, allow_pickle=False)
+            cached_model = str(npz["model_name"].item())
+            cached_ids = [str(x) for x in npz["ids"].tolist()]
+            chunk_ids = [c["id"] for c in chunks]
+            if cached_model == emb.model_name and cached_ids == chunk_ids:
+                embeddings = np.asarray(npz["embeddings"], dtype=np.float32).tolist()
+                logger.info(
+                    "Loaded %d precomputed embeddings from %s (ZERO startup API calls!).",
+                    len(embeddings),
+                    emb_cache_path.name,
+                )
+        except Exception as exc:
+            logger.warning("Could not load %s (%s); falling back to live embedding.", emb_cache_path.name, exc)
+
+    if not embeddings:
+        logger.info("Generating embeddings for %d chunks using %s...", len(texts), emb.model_name)
+        embeddings = emb.embed_texts(texts, batch_size=25)
 
     store.upsert_chunks(chunks, embeddings)
     elapsed = round(time.perf_counter() - t0, 2)

@@ -123,13 +123,15 @@ class GeminiEmbeddingService(BaseEmbeddingService):
                 msg = str(exc).lower()
                 is_retryable = any(k in msg for k in ("429", "quota", "rate", "resource_exhausted", "unavailable", "deadline", "timeout"))
                 if is_retryable and attempt < max_retries - 1:
-                    wait = min(20, 2 ** (attempt + 1))
+                    import re as _re
+                    m = _re.search(r"retry\s+in\s+(\d+(?:\.\d+)?)", str(exc), _re.I)
+                    wait = min(65.0, float(m.group(1)) + 2.0) if m else min(30.0, 2 ** (attempt + 2))
                     logger.warning(
-                        "Gemini embed retry %d/%d after %ds (%s)",
+                        "Gemini embed retry %d/%d after %.1fs (%s)",
                         attempt + 1,
                         max_retries,
                         wait,
-                        exc,
+                        str(exc)[:140],
                     )
                     time.sleep(wait)
                     continue

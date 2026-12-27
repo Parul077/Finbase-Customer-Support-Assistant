@@ -36,3 +36,4 @@ Thumbs.db
 
 # Evaluation temporary outputs (keep committed report JSON/MD in evaluation/results/)
 *.tmp
+*_partial.npy
